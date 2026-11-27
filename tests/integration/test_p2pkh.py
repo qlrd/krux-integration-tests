@@ -23,37 +23,55 @@
 test_p2pkh.py
 
     summary:
-        Model a basic interaction between krux and bitcoin-core. 2 bitcoin nodes
-        are used: ``core`` (hot ``bornal-wallet``: mines and funds) and
-        ``watchonly`` (Krux's ``tpub`` descriptor, no private keys). bornal's
-        module-scoped ``integration_test`` keeps both up until the module's
-        last test, so the tests are small, ordered by name and hand data to
-        the next one through the ``state`` dict. Run the whole module, not a
-        single test. Test should be small and auto-explainable most as
-        possible.
+        Fund a BIP44 watch-only wallet and check that Krux derives the same
+        addresses, public key and paths that Core puts in the PSBT (amounts
+        are Core's BTC values), then sign and export the PSBT through Krux.
+        Core finalizes, accepts, broadcasts and confirms the transaction.
+        Before the signature that is broadcast, negative controls hand Krux
+        unsigned, malformed and tampered PSBTs; each one asserts what Krux does
+        (refuses to load, refuses to sign, or signs) and what Core answers.
+        Krux's review text (``outputs()``) is not checked in this module.
+
+        Krux is driven through ``krux.psbt.PSBTSigner`` (``Signer`` in
+        ``tests/tools.py``), not through its UI: no warning screen, prompt
+        or sign menu runs here. What the UI only warns about is asserted on
+        the value its page reads (``path_mismatch()``).
 
     targets:
-        - bitcoin-core on regtest.
-        - krux.wallet module
+        - 2 bitcoin-core nodes on regtest: ``core`` (hot wallet: mines and
+          funds) and the coordinator (watch-only ``alice`` and ``bob`` wallets)
+        - 2 krux signers (``alice`` and ``bob``): ``krux.wallet`` + ``krux.psbt``
 
     strategy:
         - uses the Trezor BIP-39 vectors as ``alice`` (abandon) and ``bob`` (zoo)
-        - load each ``tpub`` descriptor into its own watch-only wallet on one node
-        - create a core wallet to send coins to krux
-        - krux should be able to inspect coins
-        - create an unsigned tx (psbt) with core, from ``alice`` to bornal's
-          ``UNSPENDABLE_ADDRESS``, and keep it in temporary memory
-        - negative tests: wrong purpose, wrong network, wrong policy (not
-          broadcastable, rejectable)
-        - malformed and malicious psbt: with or without fabricated tx or
-          non-standard sighashes, outputs above inputs
-        - krux signs the valid psbt; core finalizes and broadcasts it
+        - load each ``tpub`` descriptor into its own watch-only wallet on the
+          coordinator node
+        - ``core`` mines and funds ``alice``; krux derives the same receive and
+          change addresses as core
+        - ``alice``'s wallet creates an unsigned psbt paying bornal's
+          ``UNSPENDABLE_ADDRESS``, kept in ``state``
+        - the psbt spends the funded utxo; its change address, outputs and
+          input derivation match krux
+        - unsigned psbt, wrong signer (``bob``) and a raw transaction: nothing
+          is signed and core rejects
+        - wrong policy (multisig, miniscript): krux refuses to load the psbt
+        - path mismatch (wrong purpose, wrong network): krux reports it but
+          still signs, and core accepts the signature (dry run, not broadcast)
+        - missing previous tx, even with the amount declared as a witness utxo:
+          krux refuses to load
+        - fabricated previous tx and outputs above inputs: krux refuses to load
+        - non-standard sighashes: krux loads the psbt and refuses to sign
+        - krux signs the valid psbt (also a v0 one on core >= 32); core
+          finalizes and broadcasts it
         - the ``core`` node sees the krux tx in a block
 
-Build the daemon and run this test with the bornal's ``pytest`` plugin::
+Run the whole module: its ordered tests share the bornal lab and ``state``.
+Build the daemon and run it with the bornal's ``pytest`` plugin::
 
     pytest --build-bitcoin latest --wallet tests/integration/test_p2pkh.py
 """
+
+from functools import partial
 
 from pytest import fixture, mark, raises
 
@@ -95,6 +113,8 @@ from krux.key import (
     TYPE_MINISCRIPT,
 )
 
+from tools import SinglesigTest
+
 ALICE = "alice"
 BOB = "bob"
 FUNDING = 1.5
@@ -107,9 +127,9 @@ MISMATCHED = [
 
 
 @fixture(scope="module")
-def script_type():
-    """Legacy signers for this module."""
-    return P2PKH
+def test_factory():
+    """Legacy (BIP44) signers for bornal's module-scoped ``integration_test``."""
+    return partial(SinglesigTest, script_type=P2PKH)
 
 
 def test_000_start(core, coordinator):
@@ -378,25 +398,7 @@ def test_019_psbt_invalid(coordinator, signer):
         coordinator.backend.client.finalize_psbt(rawtx)
 
 
-def test_020_psbt_mismatch(coordinator, signer, state, rawtx_from_psbt):
-    alice = signer("alice")
-    psbt = state["psbt"]
-    assert alice.as_signer(psbt).path_mismatch() == ""
-
-    for net, purpose in MISMATCHED:
-        tmpsigner = alice.as_variant(TYPE_SINGLESIG, net, purpose).as_signer(psbt)
-        assert tmpsigner.path_mismatch() == "m/44h/1h/0h"
-
-        # Mimic the behaviour where a user declines "Proceed?" on the warning,
-        # so Krux signs nothing, and user try to broadcast eitherway
-        # the mismatch is a UX warning from core
-        unsigned = tmpsigner.psbt.to_string()
-        assert_not_finalized(coordinator.backend, unsigned)
-        assert_next_role(coordinator.backend, unsigned, "signer")
-        assert_send_rawtx_rejects(coordinator.backend, rawtx_from_psbt(unsigned))
-
-
-def test_021_psbt_wrong_policy(coordinator, signer, state, rawtx_from_psbt):
+def test_020_psbt_wrong_policy(signer, state):
     alice = signer("alice")
     psbt = state["psbt"]
     cases = [
@@ -412,12 +414,8 @@ def test_021_psbt_wrong_policy(coordinator, signer, state, rawtx_from_psbt):
         with raises(ValueError, match=f"Invalid PSBT: {err}"):
             variant.as_signer(psbt)
 
-    assert_not_finalized(coordinator.backend, psbt)
-    assert_next_role(coordinator.backend, psbt, "signer")
-    assert_send_rawtx_rejects(coordinator.backend, rawtx_from_psbt(psbt))
 
-
-def test_022_psbt_mismatch_sign(coordinator, signer, state):
+def test_021_psbt_mismatch_sign(coordinator, signer, state):
     # A path mismatch is a UX warning only. Krux signs and the same seed produces
     # a valid signature that Core accepts.
     alice = signer("alice")
@@ -440,7 +438,7 @@ def test_022_psbt_mismatch_sign(coordinator, signer, state):
         assert_mempool_accepts(coordinator.backend, hextx)
 
 
-def test_023_psbt_rejects_without_prev_tx(coordinator, signer, state, rawtx_from_psbt):
+def test_022_psbt_rejects_without_prev_tx(coordinator, signer, state, rawtx_from_psbt):
     alice = signer("alice")
     alice_wallet = coordinator.get_wallet(ALICE)
     err = "Invalid PSBT: missing non_witness_utxo on a legacy input"
@@ -488,7 +486,7 @@ def test_023_psbt_rejects_without_prev_tx(coordinator, signer, state, rawtx_from
     assert_send_rawtx_rejects(coordinator.backend, rawtx_from_psbt(declared))
 
 
-def test_024_psbt_malicious_prev_tx(coordinator, signer, state):
+def test_023_psbt_malicious_prev_tx(coordinator, signer, state):
     # supose that coordinator lies in the previous tx
     # (name, real val, malicious coordinator val)
     # this could happen:
@@ -514,7 +512,7 @@ def test_024_psbt_malicious_prev_tx(coordinator, signer, state):
         coordinator.backend.client.decode_psbt(copied.to_string())
 
 
-def test_025_psbt_outputs_exceeds_inputs(coordinator, signer, state, rawtx_from_psbt):
+def test_024_psbt_outputs_exceeds_inputs(coordinator, signer, state, rawtx_from_psbt):
     # Try to spend more than what is capable
     with raises(ClientError, match="Insufficient funds"):
         coordinator.get_wallet(ALICE).backend.client.wallet_create_funded_psbt(
@@ -541,7 +539,7 @@ def test_025_psbt_outputs_exceeds_inputs(coordinator, signer, state, rawtx_from_
     )
 
 
-def test_026_psbt_sighash(coordinator, signer, state, rawtx_from_psbt, core_version):
+def test_025_psbt_sighash(coordinator, signer, state, rawtx_from_psbt, core_version):
     # similar to mitm above, change the sighash
     alice = signer("alice")
     alice_wallet = coordinator.get_wallet(ALICE)
@@ -574,7 +572,7 @@ def test_026_psbt_sighash(coordinator, signer, state, rawtx_from_psbt, core_vers
         assert_send_rawtx_rejects(coordinator.backend, rawtx_from_psbt(unsigned))
 
 
-def test_027_psbt_sign(coordinator, signer, state):
+def test_026_psbt_sign(coordinator, signer, state):
     # Check if all well before sign
     alice_coord = coordinator.get_wallet(ALICE)
     psbt = state["psbt"]
@@ -604,7 +602,7 @@ def test_027_psbt_sign(coordinator, signer, state):
     state["signed"] = hextx
 
 
-def test_028_broadcast(core, coordinator, state):
+def test_027_broadcast(core, coordinator, state):
     # Once signed say to coordinator to broadcast it
     # assert_send_rawtx_accepts try to send it and check for correct values
     alice = coordinator.get_wallet(ALICE)
