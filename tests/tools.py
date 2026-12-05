@@ -89,6 +89,9 @@ NO_WITNESS_ERROR_REGEX = (
     r"^(?:mandatory|mempool)-script-verify-flag-failed "
     r"\(Witness program hash mismatch\)$"
 )
+# a P2SH input with an empty scriptSig shows no redeem script: policy refuses
+# it before any script runs
+NO_SCRIPTSIG_ERROR_REGEX = r"^bad-txns-nonstandard-inputs$"
 BAD_SIGNATURE_ERROR_REGEX = (
     r"^(?:mandatory-script-verify-flag-failed \(Script evaluated without error "
     r"but finished with a false/empty top stack element\)"
@@ -132,6 +135,7 @@ TEST_DATA = namedtuple(  # pylint: disable=invalid-name
         "FUNDING_SATS",
         "PAYMENT_SATS",
         "NO_WITNESS_ERROR_REGEX",
+        "NO_SCRIPTSIG_ERROR_REGEX",
         "BAD_SIGNATURE_ERROR_REGEX",
     ],
     defaults=[
@@ -141,6 +145,7 @@ TEST_DATA = namedtuple(  # pylint: disable=invalid-name
         FUNDING_SATS,
         PAYMENT_SATS,
         NO_WITNESS_ERROR_REGEX,
+        NO_SCRIPTSIG_ERROR_REGEX,
         BAD_SIGNATURE_ERROR_REGEX,
     ],
 )
