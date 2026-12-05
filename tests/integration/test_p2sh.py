@@ -36,7 +36,8 @@
         the recipient: Bob must show it and Core must reject the stale signature.
         The original PSBT then completes with Bob's signature and confirms on
         both nodes, with recipient and change balances checked independently.
-        Calls use Wallet/PSBTSigner directly; UI prompts are outside this module.
+        Krux is driven through its ``Home > Sign > PSBT`` page (``Minikrux``);
+        it proceeds on every prompt and reviews are read from ``screens()``.
 
 Run the whole module: numbered tests share a bornal lab and transaction state::
 
@@ -75,7 +76,6 @@ from embit import bip32
 from embit.script import address_to_scriptpubkey
 
 from krux.key import P2SH
-from krux.qr import FORMAT_NONE
 
 from tools import (
     TEST_DATA,
@@ -149,8 +149,8 @@ def test_004_alice_bob_wallet(coordinator):
     assert all(d["desc"].startswith("sh(sortedmulti(2,") for d in descriptors)
 
 
-def test_005_bob_charlie_wallet(coordinator, signer):
-    assert signer(CHARLIE).wallet.key.derivation == "m/45h/0"
+def test_005_bob_charlie_wallet(coordinator, minikrux):
+    assert minikrux(CHARLIE).wallet.key.derivation == "m/45h/0"
     wallet = coordinator.get_wallet(BOB_CHARLIE)
     assert_wallet_info(wallet.backend, BOB_CHARLIE, watchonly=True)
     assert wallet.get_wallet_info()["descriptors"] is True
@@ -160,8 +160,8 @@ def test_005_bob_charlie_wallet(coordinator, signer):
     assert {d["internal"] for d in descriptors} == {False, True}
     assert all(d["desc"].startswith("sh(sortedmulti(2,") for d in descriptors)
     receive = wallet.get_new_address("other-wallet", "legacy")
-    assert receive == next(signer(CHARLIE).wallet.obtain_addresses())
-    assert receive != next(signer(ALICE).wallet.obtain_addresses())
+    assert receive == next(minikrux(CHARLIE).wallet.obtain_addresses())
+    assert receive != next(minikrux(ALICE).wallet.obtain_addresses())
 
 
 def test_006_mine(core, coordinator, state):
@@ -176,21 +176,21 @@ def test_006_mine(core, coordinator, state):
     state["mining"] = mining
 
 
-def test_007_check_alice_receive_address(coordinator, signer, state):
-    wallet = signer(ALICE).wallet
+def test_007_check_alice_receive_address(coordinator, minikrux, state):
+    wallet = minikrux(ALICE).wallet
     assert wallet.key.derivation == "m/45h/0"
     receive = coordinator.get_wallet(ALICE_BOB).get_new_address("funding", "legacy")
     assert receive == next(wallet.obtain_addresses())
     state["receive"] = receive
 
 
-def test_007_check_bob_receive_address(signer, state):
-    wallet = signer(BOB).wallet
+def test_007_check_bob_receive_address(minikrux, state):
+    wallet = minikrux(BOB).wallet
     assert wallet.key.derivation == "m/45h/0"
     assert state["receive"] == next(wallet.obtain_addresses())
 
 
-def test_008_alice_bob_change_addresses_for_alice(coordinator, signer):
+def test_008_alice_bob_change_addresses_for_alice(coordinator, minikrux):
     wallet = coordinator.get_wallet(ALICE_BOB)
     descriptors = wallet.call("listdescriptors")["descriptors"]
     (internal,) = [d for d in descriptors if d["internal"]]
@@ -198,24 +198,24 @@ def test_008_alice_bob_change_addresses_for_alice(coordinator, signer):
     assert internal["next"] == 0
     expected = wallet.call("deriveaddresses", internal["desc"], [0, 9])
     assert expected == [
-        next(signer(ALICE).wallet.obtain_addresses(i=i, branch_index=1))
+        next(minikrux(ALICE).wallet.obtain_addresses(i=i, branch_index=1))
         for i in range(10)
     ]
 
 
-def test_008_alice_bob_change_addresses_for_bob(coordinator, signer):
+def test_008_alice_bob_change_addresses_for_bob(coordinator, minikrux):
     wallet = coordinator.get_wallet(ALICE_BOB)
     (internal,) = [
         d for d in wallet.call("listdescriptors")["descriptors"] if d["internal"]
     ]
     expected = wallet.call("deriveaddresses", internal["desc"], [0, 9])
     assert expected == [
-        next(signer(BOB).wallet.obtain_addresses(i=i, branch_index=1))
+        next(minikrux(BOB).wallet.obtain_addresses(i=i, branch_index=1))
         for i in range(10)
     ]
 
 
-def test_008_bob_charlie_change_addresses_for_charlie(coordinator, signer):
+def test_008_bob_charlie_change_addresses_for_charlie(coordinator, minikrux):
     wallet = coordinator.get_wallet(BOB_CHARLIE)
     (internal,) = [
         d for d in wallet.call("listdescriptors")["descriptors"] if d["internal"]
@@ -224,7 +224,7 @@ def test_008_bob_charlie_change_addresses_for_charlie(coordinator, signer):
     assert internal["next"] == 0
     expected = wallet.call("deriveaddresses", internal["desc"], [0, 9])
     assert expected == [
-        next(signer(CHARLIE).wallet.obtain_addresses(i=i, branch_index=1))
+        next(minikrux(CHARLIE).wallet.obtain_addresses(i=i, branch_index=1))
         for i in range(10)
     ]
 
@@ -302,27 +302,26 @@ def test_013_check_outputs(state, to_sats):
     )
 
 
-def test_013_input_derivations(signer, state):
+def test_013_input_derivations(minikrux, state):
     origins = state["unsigned"].inputs[0].bip32_derivations
     assert {pub.sec(): der.derivation for pub, der in origins.items()} == {
-        signer(ALICE).get_pubkey(0, 0): bip32.parse_path("m/45h/0/0/0"),
-        signer(BOB).get_pubkey(0, 0): bip32.parse_path("m/45h/0/0/0"),
+        minikrux(ALICE).get_pubkey(0, 0): bip32.parse_path("m/45h/0/0/0"),
+        minikrux(BOB).get_pubkey(0, 0): bip32.parse_path("m/45h/0/0/0"),
     }
     assert {pub.sec(): der.fingerprint for pub, der in origins.items()} == {
-        signer(ALICE).get_pubkey(0, 0): signer(ALICE).wallet.key.fingerprint,
-        signer(BOB).get_pubkey(0, 0): signer(BOB).wallet.key.fingerprint,
+        minikrux(ALICE).get_pubkey(0, 0): minikrux(ALICE).wallet.key.fingerprint,
+        minikrux(BOB).get_pubkey(0, 0): minikrux(BOB).wallet.key.fingerprint,
     }
 
 
-def test_014_alice_review(signer, state, compact_text, expected_review):
-    assert state["change"] == next(
-        signer(ALICE).wallet.obtain_addresses(branch_index=1)
-    )
-    messages, _ = signer(ALICE).as_signer(state["unsigned"]).outputs()
-    assert list(map(compact_text, messages)) == expected_review
+def test_014_alice_review(minikrux, state, compact_text, expected_review):
+    alice = minikrux(ALICE)
+    assert state["change"] == next(alice.wallet.obtain_addresses(branch_index=1))
+    alice.sign_psbt(state["unsigned"])
+    assert list(map(compact_text, alice.screens())) == expected_review
 
 
-def test_015_psbt_unsigned(coordinator, signer, state):
+def test_015_psbt_unsigned(coordinator, minikrux, state):
     assert_not_finalized(coordinator.backend, state["unsigned"].to_string())
     analysis = assert_next_role(
         coordinator.backend, state["unsigned"].to_string(), "signer"
@@ -331,34 +330,31 @@ def test_015_psbt_unsigned(coordinator, signer, state):
     assert entry["has_utxo"] is True
     assert entry["is_final"] is False
     assert set(entry["missing"]["signatures"]) == {
-        hash160(signer(ALICE).get_pubkey(0, 0)).hex(),
-        hash160(signer(BOB).get_pubkey(0, 0)).hex(),
+        hash160(minikrux(ALICE).get_pubkey(0, 0)).hex(),
+        hash160(minikrux(BOB).get_pubkey(0, 0)).hex(),
     }
 
 
-def test_016_wrong_wallet(signer, state):
+def test_016_wrong_wallet(minikrux, state):
     with raises(ValueError, match="policy mismatch"):
-        signer(CHARLIE).as_signer(state["unsigned"])
+        minikrux(CHARLIE).sign_psbt(state["unsigned"])
 
 
-def test_016_bob_signature_alone_cannot_finalize(coordinator, signer, state):
-    exported = signer(BOB).sign_psbt(state["unsigned"])
+def test_016_bob_signature_alone_cannot_finalize(coordinator, minikrux, state):
+    exported = minikrux(BOB).sign_psbt(state["unsigned"])
     partial_psbt = PSBT.from_string(exported)
     assert partial_psbt.tx.serialize() == state["unsigned"].tx.serialize()
     assert {pub.sec() for pub in partial_psbt.inputs[0].partial_sigs} == {
-        signer(BOB).get_pubkey(0, 0)
+        minikrux(BOB).get_pubkey(0, 0)
     }
     assert_not_finalized(coordinator.backend, exported)
     assert_next_role(coordinator.backend, exported, "signer")
 
 
-def test_017_sign_alice(signer, state):
-    alice = signer(ALICE)
-    krux = alice.as_signer(state["unsigned"])
-    assert krux.policy["type"] == P2SH
-    krux.sign()
-    exported, fmt = krux.psbt_qr()
-    assert fmt == FORMAT_NONE
+def test_017_sign_alice(minikrux, state):
+    alice = minikrux(ALICE)
+    assert alice.wallet.policy["type"] == P2SH
+    exported = alice.sign_psbt(state["unsigned"])
     signed_psbt = PSBT.from_string(exported)
     assert signed_psbt.tx.serialize() == state["unsigned"].tx.serialize()
     assert {pub.sec() for pub in signed_psbt.inputs[0].partial_sigs} == {
@@ -367,45 +363,44 @@ def test_017_sign_alice(signer, state):
     state["alice_partial"] = exported
 
 
-def test_018_combine_alice(coordinator, signer, state):
+def test_018_combine_alice(coordinator, minikrux, state):
     combined = coordinator.backend.client.call(
         "combinepsbt", [state["unsigned"].to_string(), state["alice_partial"]]
     )
     signed_psbt = PSBT.from_string(combined)
     assert signed_psbt.tx.serialize() == state["unsigned"].tx.serialize()
     assert {pub.sec() for pub in signed_psbt.inputs[0].partial_sigs} == {
-        signer(ALICE).get_pubkey(0, 0)
+        minikrux(ALICE).get_pubkey(0, 0)
     }
     assert_not_finalized(coordinator.backend, combined)
     state["combined"] = combined
 
 
-def test_019_bob_review(signer, state, compact_text, expected_review):
-    assert state["change"] == next(signer(BOB).wallet.obtain_addresses(branch_index=1))
-    messages, _ = signer(BOB).as_signer(state["combined"]).outputs()
-    assert list(map(compact_text, messages)) == expected_review
+def test_019_bob_review(minikrux, state, compact_text, expected_review):
+    bob = minikrux(BOB)
+    assert state["change"] == next(bob.wallet.obtain_addresses(branch_index=1))
+    bob.sign_psbt(state["combined"])
+    assert list(map(compact_text, bob.screens())) == expected_review
 
 
 def test_020_tampered_recipient_after_alice(
-    core, coordinator, signer, state, compact_text, to_formatted_btc
+    core, coordinator, minikrux, state, compact_text, to_formatted_btc
 ):
     tampered = PSBT.from_string(state["combined"])
     replacement = get_new_address(core, "swapped-recipient", "legacy")
     payment_index = 1 - state["funded"]["changepos"]
     tampered.outputs[payment_index].script_pubkey = address_to_scriptpubkey(replacement)
-    krux = signer(BOB).as_signer(tampered)
-    messages, _ = krux.outputs()
+    bob = minikrux(BOB)
+    exported = bob.sign_psbt(tampered)
+    messages = bob.screens()
     assert (
         compact_text(messages[1])
         == f"1.Spend:{replacement}{to_formatted_btc(TDATA.PAYMENT_SATS)}"
     )
     assert state["recipient"] not in "".join(map(compact_text, messages))
-    krux.sign()
-    exported, fmt = krux.psbt_qr()
-    assert fmt == FORMAT_NONE
     assert {pub.sec() for pub in PSBT.from_string(exported).inputs[0].partial_sigs} == {
-        signer(ALICE).get_pubkey(0, 0),
-        signer(BOB).get_pubkey(0, 0),
+        minikrux(ALICE).get_pubkey(0, 0),
+        bob.get_pubkey(0, 0),
     }
     with raises(ClientError, match="different transactions"):
         coordinator.backend.client.call("combinepsbt", [state["combined"], exported])
@@ -413,17 +408,14 @@ def test_020_tampered_recipient_after_alice(
     assert_not_finalized(coordinator.backend, exported)
 
 
-def test_021_sign_bob(signer, state):
-    bob = signer(BOB)
-    krux = bob.as_signer(state["combined"])
-    assert krux.policy["type"] == P2SH
-    krux.sign()
-    exported, fmt = krux.psbt_qr()
-    assert fmt == FORMAT_NONE
+def test_021_sign_bob(minikrux, state):
+    bob = minikrux(BOB)
+    assert bob.wallet.policy["type"] == P2SH
+    exported = bob.sign_psbt(state["combined"])
     signed_psbt = PSBT.from_string(exported)
     assert signed_psbt.tx.serialize() == state["unsigned"].tx.serialize()
     assert {pub.sec() for pub in signed_psbt.inputs[0].partial_sigs} == {
-        signer(ALICE).get_pubkey(0, 0),
+        minikrux(ALICE).get_pubkey(0, 0),
         bob.get_pubkey(0, 0),
     }
     alice_signature = PSBT.from_string(state["combined"]).inputs[0].partial_sigs
