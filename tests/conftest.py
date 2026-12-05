@@ -3,7 +3,7 @@
 import json
 import random
 import sys
-import types
+import time
 from decimal import Decimal
 from unittest.mock import MagicMock
 
@@ -13,13 +13,27 @@ import pytest
 # Install stdlib stand-ins before any ``krux.*`` import
 sys.modules.setdefault("urandom", random)
 sys.modules.setdefault("ujson", json)
-_board = types.ModuleType("board")
-_board.config = {"type": "amigo", "board_info": {}, "krux": {"display": {}, "pins": {}}}
-sys.modules.setdefault("board", _board)
-for _name in ("ucryptolib", "qrcode"):
+for _name in (
+    "ucryptolib",
+    "qrcode",
+    "pyqrcode",
+    "lcd",
+    "machine",
+    "sensor",
+    "Maix",
+    "fpioa_manager",
+    "pmu",
+):
     sys.modules.setdefault(_name, MagicMock())
+time.sleep_ms = MagicMock()
+time.ticks_ms = MagicMock(return_value=1)
 
 # pylint: disable=wrong-import-position
+import shared_mocks
+
+sys.modules.setdefault("tests.shared_mocks", shared_mocks)
+sys.modules.setdefault("board", shared_mocks.board_amigo())
+
 from embit.psbt import PSBT
 
 from tools import TEST_DATA
@@ -88,7 +102,7 @@ def coordinator(integration_test):
 
 @pytest.fixture
 def signer(integration_test):
-    """``signer(name) -> Signer`` for one airgap signer"""
+    """``signer(name) -> Minikrux`` for one airgap signer"""
 
     def _wrapper(name: str):
         return integration_test.signers[name]
