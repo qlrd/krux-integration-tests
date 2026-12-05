@@ -31,16 +31,16 @@ test_p2wpkh.py
         Krux does (refuses to load, refuses to sign, or signs) and what Core
         answers.
 
-        Krux is driven through ``krux.psbt.PSBTSigner`` (``Signer`` in
-        ``tests/tools.py``), not through its UI: no warning screen, prompt
-        or sign menu runs here. What the UI only warns about is asserted on
-        the value its page reads (``path_mismatch()``, the fee percent).
+        Krux is driven through its ``Home > Sign > PSBT`` page (``Minikrux``
+        in ``tests/tools.py``) over a mocked display and buttons: it scans,
+        proceeds on every warning and signs to QR code. What the UI only
+        warns about is asserted on what it drew (``screens()``).
 
     targets:
         - 2 bitcoin-core nodes on regtest: ``core`` (hot wallet: mines, funds
           and receives the payment) and the coordinator (watch-only ``alice``
           and ``bob`` wallets)
-        - 2 krux signers (``alice`` and ``bob``): ``krux.wallet`` + ``krux.psbt``
+        - 2 krux signers (``alice`` and ``bob``): ``krux.wallet`` + ``krux.pages``
 
     strategy:
         - uses the Trezor BIP-39 vectors as ``alice`` (abandon) and ``bob`` (zoo)
@@ -103,7 +103,6 @@ from embit.hashes import hash160
 from embit.psbt import PSBT
 from embit.transaction import Transaction
 
-from krux.qr import FORMAT_NONE
 from krux.key import P2WPKH
 
 from tools import TEST_DATA, SinglesigTest
@@ -432,13 +431,12 @@ def test_017_psbt_unsigned(coordinator, signer, state, rawtx_from_psbt):
 
 
 def test_018_psbt_wrong_signer(coordinator, signer, state, rawtx_from_psbt):
-    signer_krux = signer("bob").as_signer(state["psbt"])
-
-    assert signer_krux.path_mismatch() == ""
+    bob = signer("bob")
     with raises(ValueError, match="cannot sign"):
-        signer_krux.sign()
+        bob.sign_psbt(state["psbt"])
+    assert "Path mismatch" not in "".join(bob.screens())
 
-    unsigned = signer_krux.psbt.to_string()
+    unsigned = state["psbt"]
     assert_not_finalized(coordinator.backend, unsigned)
     assert_next_role(coordinator.backend, unsigned, "signer")
     assert_mempool_rejects(
@@ -454,7 +452,7 @@ def test_019_psbt_invalid(coordinator, signer, state):
     )
 
     with raises(ValueError, match="invalid PSBT"):
-        signer("alice").as_signer(rawtx)
+        signer("alice").sign_psbt(rawtx)
 
     with raises(ClientError, match="TX decode failed"):
         coordinator.backend.client.finalize_psbt(rawtx)
@@ -463,8 +461,9 @@ def test_019_psbt_invalid(coordinator, signer, state):
 def test_020_psbt_review(
     coordinator, signer, state, compact_text, to_full_summary, to_formatted_btc
 ):
-    messages, _ = signer("alice").as_signer(state["psbt"]).outputs()
-    summary, spend, change = map(compact_text, messages)
+    alice = signer("alice")
+    alice.sign_psbt(state["psbt"])
+    summary, spend, change = map(compact_text, alice.screens())
 
     # This low-fee transaction exercises the 0.1% display minimum.
     assert summary == to_full_summary(FUNDING, PAYMENT, state["change_sats"], "0.1")
@@ -489,7 +488,7 @@ def test_021_psbt_rejects_without_utxo(
         [{state["recipient"]: to_btc(PAYMENT)}],
     )
     with raises(ValueError, match="Invalid PSBT: missing non_witness_utxo"):
-        signer("alice").as_signer(barepsbt)
+        signer("alice").sign_psbt(barepsbt)
 
     (analysis,) = coordinator.backend.client.analyze_psbt(barepsbt)["inputs"]
     assert not analysis["has_utxo"]
@@ -515,10 +514,10 @@ def test_022_psbt_cannot_sign_without_derivation(
     assert "non_witness_utxo" not in inp
     assert "bip32_derivs" not in inp
 
-    signer_krux = signer("alice").as_signer(updated)
-    assert signer_krux.path_mismatch() == ""
+    alice = signer("alice")
     with raises(ValueError, match="cannot sign"):
-        signer_krux.sign()
+        alice.sign_psbt(updated)
+    assert "Path mismatch" not in "".join(alice.screens())
 
     assert_not_finalized(coordinator.backend, updated)
     assert_next_role(coordinator.backend, updated, "updater")
@@ -543,7 +542,8 @@ def test_023_psbt_repaired_by_wallet(coordinator, signer, state):
     (inp,) = coordinator.backend.client.decode_psbt(repaired["psbt"])["inputs"]
     (deriv,) = inp["bip32_derivs"]
     assert deriv["pubkey"] == alice.get_pubkey(0, 1).hex()
-    assert alice.as_signer(repaired["psbt"]).path_mismatch() == ""
+    alice.sign_psbt(repaired["psbt"])
+    assert "Path mismatch" not in "".join(alice.screens())
     assert_not_finalized(coordinator.backend, repaired["psbt"])
     assert_next_role(coordinator.backend, repaired["psbt"], "signer")
 
@@ -553,23 +553,23 @@ def test_023_psbt_repaired_by_wallet(coordinator, signer, state):
 
 def test_024_psbt_no_change_review(signer, state, compact_text, to_formatted_btc):
     fee = FUNDING - PAYMENT
-    messages, fee_percent = signer("alice").as_signer(state["nochangepsbt"]).outputs()
+    alice = signer("alice")
+    alice.sign_psbt(state["nochangepsbt"])
 
     # 110 vB: one P2WPKH input and one P2WPKH output
-    assert list(map(compact_text, messages)) == [
+    assert list(map(compact_text, alice.screens())) == [
+        "Warning:Highfees!50.0%oftheamount.",
         f"Inputs(1):{to_formatted_btc(FUNDING)}"
         f"Spend(1):{to_formatted_btc(PAYMENT)}"
         f"Fee:{to_formatted_btc(fee)}(50.0%)~{fee / 110:.1f}sat/vB",
         f"1.Spend:{state['recipient']}{to_formatted_btc(PAYMENT)}",
     ]
 
-    # above the 10% of krux's high-fee warning
-    assert fee_percent == 50.0
-
 
 def test_025_psbt_no_change_sign(coordinator, signer, state, to_sats):
-    # the high fee is a UX warning only: krux signs
-    signed = signer("alice").sign_psbt(state["nochangepsbt"])
+    alice = signer("alice")
+    signed = alice.sign_psbt(state["nochangepsbt"])
+    assert "Warning: High fees!\n50.0% of the amount." in alice.screens()
 
     # core finalizes it and only refuses the fee rate (wallet safety limit)
     hextx = assert_finalized(coordinator.backend, signed)
@@ -593,7 +593,7 @@ def test_026_psbt_malicious_prev_tx(coordinator, signer, state):
     fake_prev.vout[inp.vout].value //= 2
     inp.non_witness_utxo = fake_prev
     with raises(ValueError, match="Invalid PSBT: Previous txid doesn't match"):
-        signer("alice").as_signer(copied)
+        signer("alice").sign_psbt(copied)
 
     # Core refuses to parse too
     with raises(ClientError, match="Non-witness UTXO does not match outpoint hash"):
@@ -608,7 +608,7 @@ def test_027_psbt_malicious_input_amount(signer, state, delta):
     copied.inputs[0].witness_utxo.value += delta
     err = "Invalid PSBT: Witness utxo doesn't match non_witness_utxo"
     with raises(ValueError, match=err):
-        signer("alice").as_signer(copied)
+        signer("alice").sign_psbt(copied)
 
 
 @mark.parametrize("delta", [-1, 1])
@@ -622,13 +622,11 @@ def test_028_psbt_unverified_input_amount(
     inp.witness_utxo.value += delta
     inp.non_witness_utxo = None
 
-    signer_krux = signer("alice").as_signer(copied)
-    messages, _ = signer_krux.outputs()
-    assert compact_text(messages[0]) == to_full_summary(
+    alice = signer("alice")
+    signed = alice.sign_psbt(copied)
+    assert compact_text(alice.screens()[0]) == to_full_summary(
         FUNDING + delta, PAYMENT, state["change_sats"], "0.1"
     )
-    signer_krux.sign()
-    signed, _ = signer_krux.psbt_qr()
 
     # the signature commits to the declared amount (BIP143): core finalizes
     # it, but the real UTXO makes it invalid
@@ -655,7 +653,7 @@ def test_029_psbt_outputs_exceeds_inputs(
     copied = PSBT.from_string(state["psbt"])
     copied.outputs[1 - state["changepos"]].value = FUNDING + 1
     with raises(ValueError, match="Invalid PSBT: outputs exceed inputs"):
-        signer("alice").as_signer(copied)
+        signer("alice").sign_psbt(copied)
 
     # Core also check the negative fee applied and consensus rejects the tx
     modified = copied.to_string()
@@ -685,15 +683,16 @@ def test_030_psbt_sighash(
     assert not req["complete"]
     assert inp["sighash"] == sighash
 
-    # Krux will able to create the signer, but will refuse to sign
-    signer_krux = signer("alice").as_signer(req["psbt"])
+    # Krux will able to review the psbt, but will refuse to sign
+    alice = signer("alice")
     err = f"Input 0 has non-standard sighash type: 0x{flag:02x}"
     with raises(ValueError, match=err):
-        signer_krux.sign()
+        alice.sign_psbt(req["psbt"])
+    assert alice.screens()
 
     # Core 29 reports these unsigned inputs as signer-ready; 30+ reports updater.
     next_role = "signer" if core_version < 300000 else "updater"
-    unsigned = signer_krux.psbt.to_string()
+    unsigned = req["psbt"]
     assert_not_finalized(coordinator.backend, unsigned)
     assert_next_role(coordinator.backend, unsigned, next_role)
     assert_mempool_rejects(
@@ -713,17 +712,14 @@ def test_031_psbt_sign(coordinator, signer, state, to_sats):
 
     # sign it
     alice = signer("alice")
-    alice_signer = alice.as_signer(psbt)
-    assert alice_signer.path_mismatch() == ""
-    alice_signer.sign()
+    signed = alice.sign_psbt(psbt)
+    assert "Path mismatch" not in "".join(alice.screens())
 
     # krux adds one signature from the key core asked for in test_017
-    (inp,) = alice_signer.psbt.inputs
+    (inp,) = PSBT.from_string(signed).inputs
     assert [pub.sec() for pub in inp.partial_sigs] == [alice.get_pubkey(0, 1)]
 
     # check if was correctly signed (core shows "finalizer")
-    signed, fmt = alice_signer.psbt_qr()
-    assert fmt == FORMAT_NONE
     assert_next_role(alice_coord.backend, signed, "finalizer")
 
     state["signedpsbt"] = signed
@@ -804,12 +800,11 @@ def test_036_balance_after_broadcast(core, coordinator, state, to_sats):
 def test_037_psbt_review_fee_rounding(
     signer, review_case, compact_text, to_full_summary, to_formatted_btc
 ):
-    # Only the displayed summary is asserted; krux's second result is for the
-    # high-fee warning (see test_024)
     case = review_case
     _, payment, change = case["sats"]
-    messages, _ = signer("alice").as_signer(case["psbt"]).outputs()
-    assert list(map(compact_text, messages)) == [
+    alice = signer("alice")
+    alice.sign_psbt(case["psbt"])
+    assert list(map(compact_text, alice.screens())) == [
         to_full_summary(*case["sats"], case["percent"]),
         f"1.Spend:{case['recipient']}{to_formatted_btc(payment)}",
         f"1.Change:{case['change_path']}{case['change']}{to_formatted_btc(change)}",

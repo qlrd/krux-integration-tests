@@ -30,17 +30,17 @@ test_p2pkh.py
         Before the signature that is broadcast, negative controls hand Krux
         unsigned, malformed and tampered PSBTs; each one asserts what Krux does
         (refuses to load, refuses to sign, or signs) and what Core answers.
-        Krux's review text (``outputs()``) is not checked in this module.
+        Krux's review text is not checked in this module.
 
-        Krux is driven through ``krux.psbt.PSBTSigner`` (``Signer`` in
-        ``tests/tools.py``), not through its UI: no warning screen, prompt
-        or sign menu runs here. What the UI only warns about is asserted on
-        the value its page reads (``path_mismatch()``).
+        Krux is driven through its ``Home > Sign > PSBT`` page (``Minikrux``
+        in ``tests/tools.py``) over a mocked display and buttons: it scans,
+        proceeds on every warning and signs to QR code. What the UI only
+        warns about is asserted on what it drew (``screens()``).
 
     targets:
         - 2 bitcoin-core nodes on regtest: ``core`` (hot wallet: mines and
           funds) and the coordinator (watch-only ``alice`` and ``bob`` wallets)
-        - 2 krux signers (``alice`` and ``bob``): ``krux.wallet`` + ``krux.psbt``
+        - 2 krux signers (``alice`` and ``bob``): ``krux.wallet`` + ``krux.pages``
 
     strategy:
         - uses the Trezor BIP-39 vectors as ``alice`` (abandon) and ``bob`` (zoo)
@@ -100,7 +100,6 @@ from embit.networks import NETWORKS
 from embit.psbt import PSBT
 from embit.transaction import Transaction
 
-from krux.qr import FORMAT_NONE
 from krux.key import (
     P2PKH,
     P2WPKH,
@@ -374,13 +373,12 @@ def test_017_psbt_unsigned(coordinator, signer, state, rawtx_from_psbt):
 
 
 def test_018_psbt_wrong_signer(coordinator, signer, state, rawtx_from_psbt):
-    signer_krux = signer("bob").as_signer(state["psbt"])
-
-    assert signer_krux.path_mismatch() == ""
+    bob = signer("bob")
     with raises(ValueError, match="cannot sign"):
-        signer_krux.sign()
+        bob.sign_psbt(state["psbt"])
+    assert "Path mismatch" not in "".join(bob.screens())
 
-    unsigned = signer_krux.psbt.to_string()
+    unsigned = state["psbt"]
     assert_not_finalized(coordinator.backend, unsigned)
     assert_next_role(coordinator.backend, unsigned, "signer")
     assert_send_rawtx_rejects(coordinator.backend, rawtx_from_psbt(unsigned))
@@ -392,7 +390,7 @@ def test_019_psbt_invalid(coordinator, signer):
     )
 
     with raises(ValueError, match="invalid PSBT"):
-        signer("alice").as_signer(rawtx)
+        signer("alice").sign_psbt(rawtx)
 
     with raises(ClientError, match="TX decode failed"):
         coordinator.backend.client.finalize_psbt(rawtx)
@@ -410,9 +408,9 @@ def test_020_psbt_wrong_policy(signer, state):
     ]
 
     for policy, purpose, err in cases:
-        variant = alice.as_variant(policy, NETWORKS["regtest"], purpose)
+        variant = alice.customize_wallet(policy, NETWORKS["regtest"], purpose)
         with raises(ValueError, match=f"Invalid PSBT: {err}"):
-            variant.as_signer(psbt)
+            variant.sign_psbt(psbt)
 
 
 def test_021_psbt_mismatch_sign(coordinator, signer, state):
@@ -421,15 +419,11 @@ def test_021_psbt_mismatch_sign(coordinator, signer, state):
     alice = signer("alice")
 
     for net, purpose in MISMATCHED:
-        tmpsigner = alice.as_variant(TYPE_SINGLESIG, net, purpose).as_signer(
-            state["psbt"]
-        )
-        assert tmpsigner.path_mismatch() == "m/44h/1h/0h"
+        variant = alice.customize_wallet(TYPE_SINGLESIG, net, purpose)
 
-        # Mimic the user tapping "Proceed?" on the warning at a krux device
-        tmpsigner.sign()
-        signed, fmt = tmpsigner.psbt_qr()
-        assert fmt == FORMAT_NONE
+        # The user taps "Proceed?" on the warning at a krux device
+        signed = variant.sign_psbt(state["psbt"])
+        assert variant.screens()[0].endswith("PSBT: m/44h/1h/0h")
 
         # It isn't recommended to do `sendrawtransaction` as pedagogical approach;
         # instead, we call `finalizepsbt` and `testmempoolaccept` as a dry
@@ -450,7 +444,7 @@ def test_022_psbt_rejects_without_prev_tx(coordinator, signer, state, rawtx_from
         [{UNSPENDABLE_ADDRESS: PAYMENT}],
     )
     with raises(ValueError, match=err):
-        alice.as_signer(barepsbt)
+        alice.sign_psbt(barepsbt)
 
     (analysis,) = coordinator.backend.client.analyze_psbt(barepsbt)["inputs"]
     assert not analysis["has_utxo"]
@@ -467,7 +461,8 @@ def test_022_psbt_rejects_without_prev_tx(coordinator, signer, state, rawtx_from
     (inp,) = coordinator.backend.client.decode_psbt(repaired["psbt"])["inputs"]
     assert not repaired["complete"]
     assert "non_witness_utxo" in inp
-    assert alice.as_signer(repaired["psbt"]).path_mismatch() == ""
+    alice.sign_psbt(repaired["psbt"])
+    assert "Path mismatch" not in "".join(alice.screens())
 
     # 3) amount through witness_utxo instead of proving it with the previous tx
     # and krux will refuse and core will wanna updated psbt
@@ -476,7 +471,7 @@ def test_022_psbt_rejects_without_prev_tx(coordinator, signer, state, rawtx_from
     inp.witness_utxo = inp.non_witness_utxo.vout[inp.vout]
     inp.non_witness_utxo = None
     with raises(ValueError, match=err):
-        alice.as_signer(copied)
+        alice.sign_psbt(copied)
     declared = copied.to_string()
     analysis = coordinator.backend.client.analyze_psbt(declared)
     assert analysis["inputs"][0]["has_utxo"]
@@ -505,7 +500,7 @@ def test_023_psbt_malicious_prev_tx(coordinator, signer, state):
     fake_prev.vout[copied.inputs[0].vout].value //= 2
     copied.inputs[0].non_witness_utxo = fake_prev
     with raises(ValueError, match="Invalid PSBT: Previous txid doesn't match"):
-        signer("alice").as_signer(copied)
+        signer("alice").sign_psbt(copied)
 
     # Core refuses to parse too
     with raises(ClientError, match="Non-witness UTXO does not match outpoint hash"):
@@ -527,7 +522,7 @@ def test_024_psbt_outputs_exceeds_inputs(coordinator, signer, state, rawtx_from_
     copied = PSBT.from_string(state["psbt"])
     copied.outputs[1 - state["changepos"]].value = copied.inputs[0].utxo.value + 1
     with raises(ValueError, match="Invalid PSBT: outputs exceed inputs"):
-        signer("alice").as_signer(copied)
+        signer("alice").sign_psbt(copied)
 
     # Core also check the negative fee applied and will ask for signer to check again
     modified = copied.to_string()
@@ -560,13 +555,13 @@ def test_025_psbt_sighash(coordinator, signer, state, rawtx_from_psbt, core_vers
         assert not req["complete"]
         assert inputs["sighash"] == sighash
 
-        # Krux will able to create the signer, but will refuse to sign
-        _krux = alice.as_signer(req["psbt"])
+        # Krux will able to review the psbt, but will refuse to sign
         with raises(ValueError, match=f"Input 0 has non-standard sighash type: {_hex}"):
-            _krux.sign()
+            alice.sign_psbt(req["psbt"])
+        assert alice.screens()
 
         # Core does not see it as signer's work done yet
-        unsigned = _krux.psbt.to_string()
+        unsigned = req["psbt"]
         assert_not_finalized(coordinator.backend, unsigned)
         assert_next_role(coordinator.backend, unsigned, next_role)
         assert_send_rawtx_rejects(coordinator.backend, rawtx_from_psbt(unsigned))
@@ -582,17 +577,14 @@ def test_026_psbt_sign(coordinator, signer, state):
 
     # sign it
     alice = signer("alice")
-    alice_signer = alice.as_signer(psbt)
-    assert alice_signer.path_mismatch() == ""
-    alice_signer.sign()
+    signed = alice.sign_psbt(psbt)
+    assert "Path mismatch" not in "".join(alice.screens())
 
     # krux adds one signature from the key core asked for in test_017
-    (inp,) = alice_signer.psbt.inputs
+    (inp,) = PSBT.from_string(signed).inputs
     assert [pub.sec() for pub in inp.partial_sigs] == [alice.get_pubkey(0, 1)]
 
     # check if was correctly signed (core shows "finalized")
-    signed, fmt = alice_signer.psbt_qr()
-    assert fmt == FORMAT_NONE
     assert_next_role(alice_coord.backend, signed, "finalizer")
 
     # check signed and if is acceptable by mempool

@@ -32,6 +32,7 @@ stand-ins: ``krux.*`` cannot be imported before them.
 
 from collections import namedtuple
 from dataclasses import dataclass
+from unittest import mock
 
 from bornal.daemon import free_port
 from bornal.node import Backend, IntegrationTest
@@ -42,12 +43,17 @@ from embit.descriptor import checksum
 from embit.networks import NETWORKS
 from embit.psbt import PSBT
 
+from krux.input import BUTTON_ENTER, BUTTON_PAGE
 from krux.key import Key, P2PKH, TYPE_SINGLESIG
-from krux.psbt import PSBTSigner
+from krux.pages.home_pages.home import Home
+from krux.pages.qr_capture import QRCodeCapture
 from krux.qr import FORMAT_NONE
+from krux.settings import ELLIPSIS
 from krux.wallet import Wallet
 
-__all__ = ("TEST_DATA", "TREZOR_VECTORS", "Coordinator", "Signer", "SinglesigTest")
+from pages import create_ctx
+
+__all__ = ("TEST_DATA", "TREZOR_VECTORS", "Coordinator", "Minikrux", "SinglesigTest")
 
 SATOSHIS = 100_000_000
 SEQUENCE_FINAL = 0xFFFFFFFF
@@ -62,6 +68,11 @@ BAD_SIGNATURE_ERROR_REGEX = (
     r"but finished with a false/empty top stack element\)"
     r"|mempool-script-verify-flag-failed "
     r"\(Signature must be zero for failed CHECK\(MULTI\)SIG operation\))$"
+)
+APPROVE = (
+    BUTTON_ENTER,  # Load from camera
+    BUTTON_PAGE,  # Review Again -> Sign to QR code
+    BUTTON_ENTER,  # Sign to QR code
 )
 
 TREZOR_VECTORS = namedtuple(  # pylint: disable=invalid-name
@@ -152,28 +163,33 @@ class Coordinator(BitcoindClient):
 
 
 @dataclass
-class Signer:
-    """An airgap Krux wallet built from a mnemonic based on `krux.wallet.Wallet`
-    class only (no ui in consideration)."""
+class Minikrux:
+    """An airgap Krux wallet built from a mnemonic based on `create_ctx` mocker
+    from `krux.tests.pages` and `krux.context.Context`."""
 
-    wallet: Wallet
+    ctx: mock.MagicMock
 
     @classmethod
-    def from_mnemonic(
+    def load_wallet(
         cls,
         mnemonic: str,
         policy=TYPE_SINGLESIG,
         network=None,
         script=P2PKH,
-    ) -> "Signer":
-        """create a new krux based signer/wallet"""
+    ) -> "Minikrux":
+        """create a new krux device already logged in"""
         network = network or NETWORKS["regtest"]
         key = Key(mnemonic, policy, network, script_type=script)
-        return cls(Wallet(key))
+        return cls(create_ctx(mock, [], Wallet(key)))
 
-    def as_variant(self, policy, network, script) -> "Signer":
+    @property
+    def wallet(self) -> Wallet:
+        """The wallet loaded on the device."""
+        return self.ctx.wallet
+
+    def customize_wallet(self, policy, network, script) -> "Minikrux":
         """Return some variant."""
-        return Signer.from_mnemonic(self.wallet.key.mnemonic, policy, network, script)
+        return Minikrux.load_wallet(self.wallet.key.mnemonic, policy, network, script)
 
     def get_descriptor(self) -> str:
         """Get the wallet/signer xpub descriptor."""
@@ -183,23 +199,31 @@ class Signer:
         """Get the pubkey at some branch/index."""
         return self.wallet.key.account.derive([branch, index]).key.sec()
 
-    def as_signer(self, psbt: PSBT | str) -> PSBTSigner:
-        """Get the PSBT signer for current wallet."""
-        data = psbt.to_string() if isinstance(psbt, PSBT) else psbt
-        return PSBTSigner(self.wallet, data, FORMAT_NONE)
+    def screens(self) -> list[str]:
+        """Warnings and review drawn centered by the last ``sign_psbt``."""
+        drawn = self.ctx.display.draw_centered_text.call_args_list
+        return [c.args[0] for c in drawn if not c.args[0].endswith(ELLIPSIS)]
 
     def sign_psbt(self, psbt: PSBT | str) -> str:
-        """Sign with Krux and return exported PSBT"""
-        krux = self.as_signer(psbt)
-        krux.sign()
-        return krux.psbt_qr()[0]
+        """Home > Sign > PSBT: scan, review and sign to QR code. Return the
+        exported PSBT."""
+        data = psbt.to_string() if isinstance(psbt, PSBT) else psbt
+        self.ctx.display.reset_mock()
+        self.ctx.input.wait_for_button = mock.MagicMock(return_value=BUTTON_ENTER)
+        self.ctx.input.wait_for_fastnav_button = mock.MagicMock(side_effect=APPROVE)
+        scan = mock.patch.object(
+            QRCodeCapture, "qr_capture_loop", return_value=(data, FORMAT_NONE)
+        )
+        with scan, mock.patch.object(Home, "display_qr_codes") as shown:
+            Home(self.ctx).sign_psbt()
+        return shown.call_args.args[0]
 
 
 class SinglesigTest(IntegrationTest):
     """Hot ``core`` node plus a ``coordinator`` node with one wallet per signer"""
 
     state: dict
-    signers: dict[str, Signer]
+    signers: dict[str, Minikrux]
     coordinator: Coordinator
 
     def __init__(self, *args, script_type=P2PKH, **kwargs):
@@ -213,8 +237,8 @@ class SinglesigTest(IntegrationTest):
         # Prepare some 'airgap' wallets (regtest only)
         vectors = TEST_DATA().TREZOR_VECTORS
         self.signers = {
-            "alice": Signer.from_mnemonic(vectors.ALICE, script=self.script_type),
-            "bob": Signer.from_mnemonic(vectors.BOB, script=self.script_type),
+            "alice": Minikrux.load_wallet(vectors.ALICE, script=self.script_type),
+            "bob": Minikrux.load_wallet(vectors.BOB, script=self.script_type),
         }
 
         # Initialized nodes. The first one will be a hot wallet managed
