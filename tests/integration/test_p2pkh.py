@@ -43,7 +43,7 @@ test_p2pkh.py
         - 2 krux signers (``alice`` and ``bob``): ``krux.wallet`` + ``krux.psbt``
 
     strategy:
-        - uses the Trezor BIP-39 vectors as ``alice`` (abandon) and ``bob`` (zoo)
+        - uses the Trezor BIP-39 vectors as ``alice`` (abandon) and ``bob`` (legal winner)
         - load each ``tpub`` descriptor into its own watch-only wallet on the
           coordinator node
         - ``core`` mines and funds ``alice``; krux derives the same receive and

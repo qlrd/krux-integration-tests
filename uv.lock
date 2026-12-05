@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -50,7 +50,7 @@ wheels = [
 [[package]]
 name = "bornal"
 version = "0.1.0"
-source = { git = "https://github.com/qlrd/bornal.git?rev=db417aae#db417aae3e3101b046ef33f2a1884ec49aa7e300" }
+source = { git = "https://github.com/qlrd/bornal.git?rev=fc0bcb7#fc0bcb7bf908cf30f086cf0cb8085b1604a4f0c9" }
 dependencies = [
     { name = "pytest" },
 ]
@@ -171,7 +171,7 @@ dev = [
 [package.metadata.requires-dev]
 dev = [
     { name = "black", specifier = ">=26.5.1" },
-    { name = "bornal", git = "https://github.com/qlrd/bornal.git?rev=db417aae" },
+    { name = "bornal", git = "https://github.com/qlrd/bornal.git?rev=fc0bcb7" },
     { name = "embit", editable = "vendor/krux/vendor/embit" },
     { name = "poethepoet", specifier = ">=0.48.0" },
     { name = "pylint", specifier = ">=4.0.5,<5" },

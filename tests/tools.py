@@ -42,12 +42,25 @@ from embit.descriptor import checksum
 from embit.networks import NETWORKS
 from embit.psbt import PSBT
 
-from krux.key import Key, P2PKH, TYPE_SINGLESIG
+from krux.key import Key, P2PKH, P2SH, P2SH_P2WSH, P2WSH, TYPE_MULTISIG, TYPE_SINGLESIG
 from krux.psbt import PSBTSigner
 from krux.qr import FORMAT_NONE
 from krux.wallet import Wallet
 
-__all__ = ("TEST_DATA", "TREZOR_VECTORS", "Coordinator", "Signer", "SinglesigTest")
+__all__ = (
+    "TEST_DATA",
+    "TREZOR_VECTORS",
+    "Coordinator",
+    "Signer",
+    "SinglesigTest",
+    "MultisigTest",
+)
+
+ALICE = "alice"
+BOB = "bob"
+CHARLIE = "charlie"
+ALICE_BOB = "alice-bob"
+BOB_CHARLIE = "bob-charlie"
 
 SATOSHIS = 100_000_000
 SEQUENCE_FINAL = 0xFFFFFFFF
@@ -66,10 +79,11 @@ BAD_SIGNATURE_ERROR_REGEX = (
 
 TREZOR_VECTORS = namedtuple(  # pylint: disable=invalid-name
     "TREZOR_VECTORS",
-    ["ALICE", "BOB"],
+    ["ALICE", "BOB", "CHARLIE"],
     defaults=[
         " ".join(["abandon"] * 11 + ["about"]),
-        " ".join(["zoo"] * 11 + ["wrong"]),
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
     ],
 )
 
@@ -165,15 +179,25 @@ class Signer:
         policy=TYPE_SINGLESIG,
         network=None,
         script=P2PKH,
+        *,
+        account_index: int | None = 0,
     ) -> "Signer":
         """create a new krux based signer/wallet"""
         network = network or NETWORKS["regtest"]
-        key = Key(mnemonic, policy, network, script_type=script)
+        key = Key(
+            mnemonic, policy, network, account_index=account_index, script_type=script
+        )
         return cls(Wallet(key))
 
     def as_variant(self, policy, network, script) -> "Signer":
         """Return some variant."""
-        return Signer.from_mnemonic(self.wallet.key.mnemonic, policy, network, script)
+        return Signer.from_mnemonic(
+            self.wallet.key.mnemonic,
+            policy,
+            network,
+            script,
+            account_index=self.wallet.key.account_index,
+        )
 
     def get_descriptor(self) -> str:
         """Get the wallet/signer xpub descriptor."""
@@ -198,6 +222,8 @@ class Signer:
 class SinglesigTest(IntegrationTest):
     """Hot ``core`` node plus a ``coordinator`` node with one wallet per signer"""
 
+    signer_names = (ALICE, BOB)
+
     state: dict
     signers: dict[str, Signer]
     coordinator: Coordinator
@@ -210,12 +236,11 @@ class SinglesigTest(IntegrationTest):
         """Declare the airgap signers and two listening ``bitcoin-core`` nodes"""
         self.state = {}
 
-        # Prepare some 'airgap' wallets (regtest only)
         vectors = TEST_DATA().TREZOR_VECTORS
-        self.signers = {
-            "alice": Signer.from_mnemonic(vectors.ALICE, script=self.script_type),
-            "bob": Signer.from_mnemonic(vectors.BOB, script=self.script_type),
+        mnemonics = {
+            name.lower(): mnemonic for name, mnemonic in vectors._asdict().items()
         }
+        self.signers = self._make_signers(mnemonics, *self.signer_names)
 
         # Initialized nodes. The first one will be a hot wallet managed
         # by bornal itself. The second will be watchonly that can load
@@ -223,6 +248,12 @@ class SinglesigTest(IntegrationTest):
         # in `self.signers`
         self.add_backend("bitcoin-core", p2p_port=free_port())
         self.add_backend("bitcoin-core", p2p_port=free_port())
+
+    def _make_signers(self, vectors: dict, *names):
+        return {
+            name: Signer.from_mnemonic(vectors[name], script=self.script_type)
+            for name in names
+        }
 
     def run_test(self):
         """Backends are up: one watch-only wallet per signer on the second node"""
@@ -238,3 +269,61 @@ class SinglesigTest(IntegrationTest):
             requests.append({"desc": airgap.get_descriptor()})
         self.coordinator = Coordinator(self.backends[1])
         self.coordinator.import_watchonly_wallets(names, requests)
+
+
+class MultisigTest(SinglesigTest):
+    """Two distinct 2-of-2 wallets on one watch-only coordinator node."""
+
+    signer_names = (ALICE, BOB, CHARLIE)
+
+    descriptors: dict[str, str]
+
+    def _make_signers(self, vectors: dict, *names):
+        if self.script_type not in (P2SH, P2SH_P2WSH, P2WSH):
+            raise RuntimeError(f"Multisig setup '{self.script_type}' not supported")
+        mnemonics = {name: vectors[name] for name in names}
+        signers = {
+            name: Signer.from_mnemonic(
+                mnemonic,
+                policy=TYPE_MULTISIG,
+                # Krux cannot load regtest multisig yet; testnet keys also sign regtest.
+                network=NETWORKS["test"],
+                script=self.script_type,
+                # BIP45: all cosigners derive at the same path pinned on branch 0
+                account_index=0,
+            )
+            for name, mnemonic in mnemonics.items()
+        }
+        self.descriptors = {
+            ALICE_BOB: self._descriptor(signers, (ALICE, BOB)),
+            BOB_CHARLIE: self._descriptor(signers, (BOB, CHARLIE)),
+        }
+        signers[ALICE].wallet.load(self.descriptors[ALICE_BOB], FORMAT_NONE)
+        signers[BOB].wallet.load(self.descriptors[ALICE_BOB], FORMAT_NONE)
+        signers[CHARLIE].wallet.load(self.descriptors[BOB_CHARLIE], FORMAT_NONE)
+        return signers
+
+    def _descriptor(self, signers, names):
+        expressions = ",".join(
+            signers[name].wallet.key.key_expression() + "/<0;1>/*" for name in names
+        )
+        multisig = f"sortedmulti(2,{expressions})"
+        if self.script_type == P2SH:
+            return f"sh({multisig})"
+        if self.script_type == P2SH_P2WSH:
+            return f"sh(wsh({multisig}))"
+        if self.script_type == P2WSH:
+            return f"wsh({multisig})"
+        raise RuntimeError(f"Multisig setup '{self.script_type}' not supported")
+
+    def run_test(self):
+        """Import each distinct multisig descriptor once, on the second node."""
+        create_wallet(self.backends[0])
+        self.coordinator = Coordinator(self.backends[1])
+        self.coordinator.import_watchonly_wallets(
+            list(self.descriptors),
+            [
+                {"desc": checksum.add_checksum(descriptor)}
+                for descriptor in self.descriptors.values()
+            ],
+        )
