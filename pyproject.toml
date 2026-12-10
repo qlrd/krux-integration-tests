@@ -24,7 +24,7 @@ uUR = { path = "vendor/krux/firmware/MaixPy/components/micropython/port/src/bc-u
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["vendor/krux/src"]
+pythonpath = ["vendor/krux/src", "vendor/krux/tests"]
 
 [tool.black]
 target-version = ["py312"]
@@ -41,7 +41,7 @@ max-locals = 16
 executor.type = "uv"
 
 [tool.poe.env]
-PYTHONPATH = "${POE_ROOT}/vendor/krux/src${PYTHONPATH:+:${PYTHONPATH}}"
+PYTHONPATH = "${POE_ROOT}/vendor/krux/src:${POE_ROOT}/vendor/krux/tests${PYTHONPATH:+:${PYTHONPATH}}"
 
 [tool.poe.tasks.format]
 help = "format tests/ (use --check to report-only)"
