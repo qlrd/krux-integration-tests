@@ -167,9 +167,9 @@ def _to_formatted_btc(tdata):
 def to_full_summary(to_formatted_btc):
     """Krux's review summary"""
 
-    def _wrapper(input_sats, payment_sats, change_sats, percent):
+    def _wrapper(input_sats, payment_sats, change_sats, percent, vbytes=141):
         fee_sats = input_sats - payment_sats - change_sats
-        satvb = Decimal(fee_sats) / 141
+        satvb = Decimal(fee_sats) / vbytes
         return (
             f"Inputs(1):{to_formatted_btc(input_sats)}"
             f"Spend(1):{to_formatted_btc(payment_sats)}"
