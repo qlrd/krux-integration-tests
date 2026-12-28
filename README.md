@@ -38,8 +38,8 @@ git submodule update --init --recursive --jobs 8
 uv sync --frozen
 ```
 
-Optional, for the C `secp256k1` backend embit's tests expect
-(pure-Python fallback otherwise):
+Build `libsecp256k1` for embit. It has no pure-Python fallback, so the tests
+fail at import without it (run it again after every embit bump):
 
 ```sh
 cd vendor/krux
