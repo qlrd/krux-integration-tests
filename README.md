@@ -61,6 +61,7 @@ uv run poe tests                          # build (or reuse) bitcoind with walle
 uv run poe tests -B <version> -j 8        # pin release and run compile parallelism
 uv run poe test-base -t p2pkh             # run only tests/integration/test_p2pkh.py
 uv run poe test-base -t p2wpkh            # run only tests/integration/test_p2wpkh.py
+uv run poe test-base -t p2sh_p2wsh        # nested SegWit 2-of-2 multisig
 uv run poe test-base -t p2pkh -- -k psbt  # anything after `--` goes to pytest
 ```
 
