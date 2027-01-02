@@ -116,6 +116,15 @@ DESCRIPTORS = {
     P2TR: "tr(%s/<0;1>/*)",
 }
 
+EMPTY_WITNESS_ERROR_REGEX = (
+    r"^(?:mandatory|mempool)-script-verify-flag-failed "
+    r"\(Witness program was passed an empty witness\)$"
+)
+BAD_SCHNORR_ERROR_REGEX = (
+    r"^(?:mandatory|mempool)-script-verify-flag-failed "
+    r"\(Invalid Schnorr signature\)$"
+)
+
 TREZOR_VECTORS = namedtuple(  # pylint: disable=invalid-name
     "TREZOR_VECTORS",
     ["ALICE", "BOB", "CHARLIE"],
@@ -137,6 +146,8 @@ TEST_DATA = namedtuple(  # pylint: disable=invalid-name
         "NO_WITNESS_ERROR_REGEX",
         "NO_SCRIPTSIG_ERROR_REGEX",
         "BAD_SIGNATURE_ERROR_REGEX",
+        "EMPTY_WITNESS_ERROR_REGEX",
+        "BAD_SCHNORR_ERROR_REGEX",
     ],
     defaults=[
         TREZOR_VECTORS(),
@@ -147,6 +158,8 @@ TEST_DATA = namedtuple(  # pylint: disable=invalid-name
         NO_WITNESS_ERROR_REGEX,
         NO_SCRIPTSIG_ERROR_REGEX,
         BAD_SIGNATURE_ERROR_REGEX,
+        EMPTY_WITNESS_ERROR_REGEX,
+        BAD_SCHNORR_ERROR_REGEX,
     ],
 )
 
